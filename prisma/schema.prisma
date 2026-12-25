@@ -1,0 +1,468 @@
+// Saudi Arabia Asset Management System (AMS) — Production PostgreSQL Prisma Schema
+// Compliant with Saudi CMA (Capital Market Authority) regulations & Four-Eyes Maker-Checker Architecture
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum MakerCheckerRole {
+  MAKER
+  CHECKER
+  ADMIN
+  DUAL
+  VIEWER
+}
+
+enum AccountStatus {
+  ACTIVE
+  INACTIVE
+  LOCKED
+}
+
+enum ApprovalStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum ClientType {
+  INDIVIDUAL
+  CORPORATE
+}
+
+enum KYCStatus {
+  DRAFT
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  EXPIRED
+}
+
+enum RiskRating {
+  LOW
+  MEDIUM
+  HIGH
+}
+
+enum IBANStatus {
+  AVAILABLE
+  ASSIGNED
+}
+
+enum CashTxType {
+  DEPOSIT
+  WITHDRAWAL
+  SUBSCRIPTION_DEBIT
+  REDEMPTION_CREDIT
+  FEE_DEBIT
+}
+
+enum CashTxStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  SETTLED
+}
+
+enum FundType {
+  MONEY_MARKET
+  EQUITY
+  REAL_ESTATE
+  SUKUK
+  MULTI_ASSET
+}
+
+enum FundStatus {
+  ACTIVE
+  SUSPENDED
+  CLOSED
+}
+
+enum DealingFrequency {
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+enum OrderType {
+  SUBSCRIPTION
+  REDEMPTION
+}
+
+enum OrderInputMode {
+  AMOUNT
+  UNITS
+  FULL_REDEMPTION
+}
+
+enum OrderStatus {
+  PENDING_APPROVAL
+  APPROVED_AWAITING_NAV
+  EXECUTED_ALLOCATED
+  SETTLED
+  REJECTED
+  CANCELLED
+}
+
+enum CommChannel {
+  EMAIL
+  SMS
+  IN_APP
+}
+
+enum CommDeliveryStatus {
+  PENDING
+  SENT
+  FAILED
+}
+
+model Role {
+  id          String           @id @default(uuid())
+  name        String           @unique
+  description String?
+  isSystem    Boolean          @default(false)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+  users       User[]
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String           @id @default(uuid())
+  module      String           // e.g., USERS, FUNDS, NAV, CLIENTS, CASH, ORDERS, REPORTS, COMMUNICATIONS
+  canView     Boolean          @default(false)
+  canCreate   Boolean          @default(false) // Maker
+  canApprove  Boolean          @default(false) // Checker
+  canDelete   Boolean          @default(false)
+  canExport   Boolean          @default(false)
+  roles       RolePermission[]
+
+  @@unique([module, canView, canCreate, canApprove, canDelete, canExport])
+  @@map("permissions")
+}
+
+model RolePermission {
+  id           String     @id @default(uuid())
+  roleId       String
+  permissionId String
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@unique([roleId, permissionId])
+  @@map("role_permissions")
+}
+
+model User {
+  id                String           @id @default(uuid())
+  fullName          String
+  email             String           @unique
+  employeeId        String           @unique
+  department        String
+  passwordHash      String
+  roleId            String
+  role              Role             @relation(fields: [roleId], references: [id])
+  makerCheckerType  MakerCheckerRole @default(MAKER)
+  status            AccountStatus    @default(ACTIVE)
+  lastLoginAt       DateTime?
+  createdAt         DateTime         @default(now())
+  updatedAt         DateTime         @updatedAt
+  makerApprovals    ApprovalQueue[]  @relation("MakerUser")
+  checkerApprovals  ApprovalQueue[]  @relation("CheckerUser")
+  auditLogs         AuditLog[]
+
+  @@map("users")
+}
+
+model ApprovalQueue {
+  id               String         @id @default(uuid())
+  entityType       String         // CLIENT_KYC | FUND | NAV | CASH_DEPOSIT | CASH_WITHDRAWAL | ORDER
+  entityId         String
+  action           String         // CREATE | UPDATE | DELETE | EXECUTE
+  title            String
+  oldValue         Json?
+  newValue         Json
+  source           String         @default("BACK_OFFICE") // BACK_OFFICE | CLIENT_PORTAL
+  makerId          String?
+  maker            User?          @relation("MakerUser", fields: [makerId], references: [id])
+  checkerId        String?
+  checker          User?          @relation("CheckerUser", fields: [checkerId], references: [id])
+  status           ApprovalStatus @default(PENDING_APPROVAL)
+  rejectionComment String?
+  submittedAt      DateTime       @default(now())
+  reviewedAt       DateTime?
+
+  @@index([status, entityType])
+  @@map("approval_queue")
+}
+
+model Client {
+  id              String           @id @default(uuid())
+  clientCode      String           @unique
+  clientType      ClientType
+  displayName     String
+  displayNameAr   String?
+  email           String           @unique
+  mobile          String
+  kycStatus       KYCStatus        @default(DRAFT)
+  riskRating      RiskRating       @default(LOW)
+  kycApprovedAt   DateTime?
+  kycExpiresAt    DateTime?
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+  kycProfile      KYCProfile?
+  assignedIban    IBANPool?
+  cashAccount     CashAccount?
+  orders          Order[]
+  holdings        Holding[]
+  commLogs        CommunicationLog[]
+
+  @@map("clients")
+}
+
+model KYCProfile {
+  id                       String   @id @default(uuid())
+  clientId                 String   @unique
+  client                   Client   @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  // Individual Fields
+  nationalIdOrIqama        String?
+  dateOfBirth              DateTime?
+  nationality              String?
+  residencyStatus          String?
+  employerName             String?
+  occupation               String?
+  annualIncomeSar          Decimal? @db.Decimal(18, 2)
+  netWorthSar              Decimal? @db.Decimal(18, 2)
+  sourceOfFunds            String?
+  isPep                    Boolean  @default(false)
+  pepDetails               String?
+  // Corporate Fields
+  companyName              String?
+  crNumber                 String?
+  crExpiryDate             DateTime?
+  unifiedNationalNumber    String?  // 700...
+  legalStructure           String?
+  authorizedSignatories    Json?    // Array of { name, idNumber, role }
+  ubos                     Json?    // Array of { name, idNumber, ownershipPct }
+  // Saudi National Address
+  buildingNo               String?
+  street                   String?
+  district                 String?
+  city                     String?
+  postalCode               String?
+  additionalNo             String?
+  // Regulatory & Suitability
+  fatcaCrsClassification   String?
+  investmentExperience     String?
+  investmentObjective      String?
+  externalBankName         String?
+  externalBankIban         String?
+  documents                Json?    // Array of { type, fileName, uploadedAt }
+  updatedAt                DateTime @updatedAt
+
+  @@map("kyc_profiles")
+}
+
+model IBANPool {
+  id               String     @id @default(uuid())
+  iban             String     @unique // SA...
+  bankName         String
+  status           IBANStatus @default(AVAILABLE)
+  assignedClientId String?    @unique
+  assignedClient   Client?    @relation(fields: [assignedClientId], references: [id])
+  assignedAt       DateTime?
+  createdAt        DateTime   @default(now())
+
+  @@index([status])
+  @@map("iban_pool")
+}
+
+model CashAccount {
+  id               String            @id @default(uuid())
+  clientId         String            @unique
+  client           Client            @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  currency         String            @default("SAR")
+  cashBalance      Decimal           @default(0) @db.Decimal(18, 2)
+  blockedBalance   Decimal           @default(0) @db.Decimal(18, 2)
+  availableBalance Decimal           @default(0) @db.Decimal(18, 2)
+  updatedAt        DateTime          @updatedAt
+  transactions     CashTransaction[]
+
+  @@map("cash_accounts")
+}
+
+model CashTransaction {
+  id            String       @id @default(uuid())
+  cashAccountId String
+  cashAccount   CashAccount  @relation(fields: [cashAccountId], references: [id], onDelete: Cascade)
+  txType        CashTxType
+  amount        Decimal      @db.Decimal(18, 2)
+  currency      String       @default("SAR")
+  referenceNo   String
+  valueDate     DateTime
+  proofFileName String?
+  notes         String?
+  status        CashTxStatus @default(PENDING_APPROVAL)
+  createdAt     DateTime     @default(now())
+  settledAt     DateTime?
+
+  @@index([cashAccountId, status])
+  @@map("cash_transactions")
+}
+
+model Fund {
+  id                  String           @id @default(uuid())
+  fundCode            String           @unique
+  isin                String           @unique
+  nameEn              String
+  nameAr              String
+  fundType            FundType
+  baseCurrency        String           @default("SAR")
+  benchmark           String
+  inceptionDate       DateTime
+  status              FundStatus       @default(ACTIVE)
+  managementFeePct    Decimal          @db.Decimal(6, 4)
+  subscriptionFeePct  Decimal          @db.Decimal(6, 4)
+  redemptionFeePct    Decimal          @db.Decimal(6, 4)
+  minInitialSub       Decimal          @db.Decimal(18, 2)
+  minSubsequentSub    Decimal          @db.Decimal(18, 2)
+  minRedemption       Decimal          @db.Decimal(18, 2)
+  dealingFrequency    DealingFrequency @default(DAILY)
+  cutoffTimeAst       String           @default("14:00") // 2:00 PM AST
+  valuationDayRule    String           @default("T")
+  settlementDays      Int              @default(2)
+  riskLevel           RiskRating       @default(MEDIUM)
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+  navCalendar         NAVCalendar[]
+  navHistory          NAVHistory[]
+  orders              Order[]
+  holdings            Holding[]
+
+  @@map("funds")
+}
+
+model NAVCalendar {
+  id            String   @id @default(uuid())
+  fundId        String?  // Null means global Saudi market holiday
+  fund          Fund?    @relation(fields: [fundId], references: [id], onDelete: Cascade)
+  calendarDate  DateTime @db.Date
+  isBusinessDay Boolean  @default(true)
+  isDealingDay  Boolean  @default(true)
+  isValuationDay Boolean @default(true)
+  isHoliday     Boolean  @default(false)
+  holidayName   String?
+
+  @@unique([fundId, calendarDate])
+  @@map("nav_calendar")
+}
+
+model NAVHistory {
+  id            String         @id @default(uuid())
+  fundId        String
+  fund          Fund           @relation(fields: [fundId], references: [id], onDelete: Cascade)
+  valuationDate DateTime       @db.Date
+  navPerUnit    Decimal        @db.Decimal(18, 6)
+  totalAum      Decimal        @db.Decimal(18, 2)
+  status        ApprovalStatus @default(PENDING_APPROVAL)
+  createdAt     DateTime       @default(now())
+  approvedAt    DateTime?
+
+  @@unique([fundId, valuationDate])
+  @@map("nav_history")
+}
+
+model Order {
+  id                   String         @id @default(uuid())
+  orderNumber          String         @unique
+  clientId             String
+  client               Client         @relation(fields: [clientId], references: [id])
+  fundId               String
+  fund                 Fund           @relation(fields: [fundId], references: [id])
+  orderType            OrderType
+  inputMode            OrderInputMode
+  requestedAmount      Decimal?       @db.Decimal(18, 2)
+  requestedUnits       Decimal?       @db.Decimal(18, 6)
+  feeAmount            Decimal        @default(0) @db.Decimal(18, 2)
+  netAmount            Decimal?       @db.Decimal(18, 2)
+  assignedValuationDate DateTime      @db.Date
+  executedNav          Decimal?       @db.Decimal(18, 6)
+  allocatedUnits       Decimal?       @db.Decimal(18, 6)
+  status               OrderStatus    @default(PENDING_APPROVAL)
+  source               String         @default("CLIENT_PORTAL")
+  submittedAt          DateTime       @default(now())
+  executedAt           DateTime?
+  settledAt            DateTime?
+
+  @@index([status, assignedValuationDate])
+  @@map("orders")
+}
+
+model Holding {
+  id            String   @id @default(uuid())
+  clientId      String
+  client        Client   @relation(fields: [clientId], references: [id])
+  fundId        String
+  fund          Fund     @relation(fields: [fundId], references: [id])
+  unitsHeld     Decimal  @default(0) @db.Decimal(18, 6)
+  blockedUnits  Decimal  @default(0) @db.Decimal(18, 6)
+  averageCost   Decimal  @default(0) @db.Decimal(18, 6)
+  realizedPnl   Decimal  @default(0) @db.Decimal(18, 2)
+  updatedAt     DateTime @updatedAt
+
+  @@unique([clientId, fundId])
+  @@map("holdings")
+}
+
+model CommunicationTemplate {
+  id        String      @id @default(uuid())
+  code      String      @unique
+  name      String
+  channel   CommChannel
+  subject   String
+  body      String
+  isActive  Boolean     @default(true)
+  updatedAt DateTime    @updatedAt
+
+  @@map("communication_templates")
+}
+
+model CommunicationLog {
+  id         String             @id @default(uuid())
+  clientId   String?
+  client     Client?            @relation(fields: [clientId], references: [id])
+  channel    CommChannel
+  recipient  String
+  subject    String
+  body       String
+  status     CommDeliveryStatus @default(SENT)
+  trigger    String             // EVENT_ORDER_EXECUTED | SCHEDULED_STATEMENT | MANUAL_BROADCAST
+  sentAt     DateTime           @default(now())
+
+  @@map("communication_logs")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id])
+  role       String
+  action     String
+  entityType String
+  entityId   String
+  oldValue   Json?
+  newValue   Json?
+  ipAddress  String
+  timestamp  DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([timestamp])
+  @@map("audit_logs")
+}
